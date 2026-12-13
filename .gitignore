@@ -1,0 +1,12 @@
+.DS_Store
+/Archive/
+/Preview/
+/build/
+/run
+/Engine/icon
+/Engine/AppIcon.iconset/
+/Resources/frames/
+/Resources/Menu.png
+/Resources/AppIcon.icns
+*.xcuserstate
+*.dSYM/
