@@ -6,9 +6,20 @@
 
 用 Swift、AppKit 和 Metal 实现。动画目标为 60 FPS，支持 30 FPS 省电模式。程序可以独立离线运行，无需 API Key 或 Live2D 运行库。
 
-## 下载与启动
+## 下载与安装
 
-适用于 **Apple Silicon Mac，macOS 14 或更高版本**。在 macOS 27 上做过本机构建测试。仓库提供源码和所需美术资源，首次构建需要安装 Apple 命令行工具。可以在终端运行 `xcode-select --install` 安装。
+**[直接下载小龙娘 v1.0.0 · macOS 安装包（DMG，2.8 MB）](https://github.com/rainbow258/gpt-dragon-pet-macos/releases/download/v1.0.0/GPT-Dragon-Pet-v1.0.0-macOS-arm64.dmg)**　·　[发布说明与 SHA-256 校验值](https://github.com/rainbow258/gpt-dragon-pet-macos/releases/tag/v1.0.0)
+
+适用于 Apple Silicon（M 系列芯片）和 macOS 14 或更高版本。无需编译，也可以在没有安装 Codex 的 Mac 上使用。
+
+1. 打开下载的 DMG，将「小龙娘」拖入 Applications（应用程序），然后推出磁盘映像。
+2. 在「应用程序」里打开小龙娘。她会出现在桌面右下角，点菜单栏头像可以调整设置或退出。
+
+本版采用本地签名，未经 Apple Developer ID 签名或公证。如果首次启动提示无法验证开发者，请先确认文件来源和校验值，再参考 [Apple 的安全打开说明](https://support.apple.com/zh-cn/102445)。
+
+## 从源码构建（可选）
+
+在 macOS 27 上做过本机构建测试。首次构建需要安装 Apple 命令行工具。可以在终端运行 `xcode-select --install` 安装。
 
 [下载源码 ZIP](https://github.com/rainbow258/gpt-dragon-pet-macos/archive/refs/heads/main.zip) 并解压。在终端输入 `cd `，保留末尾的空格，把解压后的文件夹拖进终端，按回车。然后运行
 
