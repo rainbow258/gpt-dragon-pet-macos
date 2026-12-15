@@ -32,16 +32,48 @@ final class Renderer {
         }}
         triangles=device.makeBuffer(bytes:indices,length:indices.count*2,options:.storageModeShared)!
         let desc=MTLTextureDescriptor.texture2DDescriptor(pixelFormat:.rgba8Unorm,width:192,height:208,mipmapped:false)
-        desc.textureType = .type2DArray;desc.arrayLength=Pose.allCases.count;desc.storageMode = .shared
+        desc.textureType = .type2DArray;desc.arrayLength=Pose.allCases.count+2;desc.storageMode = .shared
         art=device.makeTexture(descriptor:desc)!
-        for state in Pose.allCases {
-            let file=root.appendingPathComponent("frames/"+state.file+".png")
-            guard let src=CGImageSourceCreateWithURL(file as CFURL,nil),let image=CGImageSourceCreateImageAtIndex(src,0,nil), image.width==192,image.height==208 else{throw Fault("缺少原画 "+file.path)}
+        // Isolate the raised hand from the original happy greeting. Both greetings
+        // use this exact silhouette, including the gaps between the fingers.
+        let hand = CGMutablePath()
+        let outline:[CGPoint] = [
+            .init(x:68.3,y:124.8), .init(x:69.3,y:117.3), .init(x:70.6,y:109.6),
+            .init(x:67.6,y:106.7), .init(x:63.6,y:104.2), .init(x:63.2,y:103.1),
+            .init(x:64.2,y:102.1), .init(x:67.1,y:102.6), .init(x:64.0,y:99.1),
+            .init(x:64.3,y:97.4), .init(x:65.4,y:97.1), .init(x:68.5,y:99.4),
+            .init(x:66.0,y:95.7), .init(x:66.5,y:94.4), .init(x:68.1,y:94.2),
+            .init(x:70.4,y:97.7), .init(x:70.1,y:95.1), .init(x:71.1,y:94.0),
+            .init(x:72.8,y:94.3), .init(x:75.9,y:100.1), .init(x:77.5,y:98.0),
+            .init(x:79.3,y:98.3), .init(x:79.4,y:100.0), .init(x:77.8,y:107.6),
+            .init(x:76.8,y:116.7), .init(x:71.3,y:121.5), .init(x:70.1,y:124.8)
+        ]
+        hand.addLines(between:outline); hand.closeSubpath()
+        // The last two array slices hold the clap and wave overlays.
+        @discardableResult func upload(_ slice:Int, _ paint:(CGContext)->Void) -> [UInt8] {
             var pixels=[UInt8](repeating:0,count:192*208*4)
             pixels.withUnsafeMutableBytes { bytes in
                 let ctx=CGContext(data:bytes.baseAddress,width:192,height:208,bitsPerComponent:8,bytesPerRow:192*4,space:CGColorSpace(name:CGColorSpace.sRGB)!,bitmapInfo:CGImageAlphaInfo.premultipliedLast.rawValue)!
+                paint(ctx)
+                art.replace(region:MTLRegionMake2D(0,0,192,208),mipmapLevel:0,slice:slice,withBytes:bytes.baseAddress!,bytesPerRow:192*4,bytesPerImage:192*208*4)
+            }
+            return pixels
+        }
+        upload(Pose.allCases.count,ClapArt.palm)
+        for state in Pose.allCases {
+            let file=root.appendingPathComponent("frames/"+state.file+".png")
+            guard let src=CGImageSourceCreateWithURL(file as CFURL,nil),let image=CGImageSourceCreateImageAtIndex(src,0,nil), image.width==192,image.height==208 else{throw Fault("缺少原画 "+file.path)}
+            let pixels=upload(state.rawValue) { ctx in
                 ctx.draw(image,in:CGRect(x:0,y:0,width:192,height:208))
-                art.replace(region:MTLRegionMake2D(0,0,192,208),mipmapLevel:0,slice:state.rawValue,withBytes:bytes.baseAddress!,bytesPerRow:192*4,bytesPerImage:192*208*4)
+                if state == .clap { ClapArt.collar(ctx) }
+            }
+            if state == .wink {
+                upload(Pose.allCases.count+1) { ctx in
+                    ctx.translateBy(x:0,y:208);ctx.scaleBy(x:1,y:-1)
+                    ctx.addPath(hand);ctx.clip()
+                    ctx.translateBy(x:0,y:208);ctx.scaleBy(x:1,y:-1)
+                    ctx.draw(image,in:CGRect(x:0,y:0,width:192,height:208))
+                }
             }
             masks.append(stride(from:3,to:pixels.count,by:4).map{pixels[$0]})
         }

@@ -7,8 +7,9 @@ struct Params {
     float4 follow; // lag, hair, tail, wing
     float4 body;   // drag, petting, sleep, progress of reaction
     float4 mixin;  // pose, previous, dissolve, typing strength
+    float4 greeting; // wave angles (radians), clap separation and lift (pixels)
 };
-struct Out {float4 position [[position]]; float2 uv;};
+struct Out {float4 position [[position]]; float2 uv; float2 local;};
 float influence(float2 v, float2 center, float2 radii) {
     float2 q = (v-center)/radii;
     return 1.-smoothstep(.05,1.,dot(q,q));
@@ -70,20 +71,53 @@ vertex Out rig(uint id [[vertex_id]], constant Params &u [[buffer(0)]]) {
         float screen=influence(o,float2(65,124),float2(26,19));
         q.y+=screen*.24*sin(phase*2.);
     }
-    if(pose==3 || pose==4) {
-        float wave=influence(o,float2(70,111),float2(13,16));
-        q+=wave*(turn(o,float2(74,124),.27*sin(t*15.))-o);
+    if(pose==5) {
+        // Only the sleeves follow the wrists. Keep the collar centered.
+        float cuff=influence(o,float2(o.x<98.?89.:107.,119.),float2(15,17));
+        cuff*=smoothstep(103.,113.,o.y);
+        q.x+=clamp((o.x-98.)/5.,-1.,1.)*cuff*u.greeting.z;
+        q.y-=cuff*u.greeting.w;
     }
-    if(pose==5) {q.y+=influence(o,float2(96,119),float2(17,16))*sin(t*13.5)*2.;}
+    // Copy the chest's translation, but no head, hair or wing deformation.
+    float2 local = q - float2(lean,land*3.2-bob+0.50*stroke*1.7);
     // Secondary motion when picked up. All bones inherit the root transform.
     q=turn(q,float2(96.,69.),drag*.125);
     q.y-=hop;
     q.x+=drag*3.;
-    return {float4((q.x-96.)/96.,(104.-q.y)/104.,0,1),o/float2(192.,208.)};
+    return {float4((q.x-96.)/96.,(104.-q.y)/104.,0,1),o/float2(192.,208.),local};
 }
 constexpr sampler smp(filter::linear,address::clamp_to_zero);
-float4 fetchPose(texture2d_array<float> art, int pose, float2 uv, constant Params &u) {
+float4 fetchPose(texture2d_array<float> art, int pose, float2 uv, float2 local, constant Params &u) {
     float2 wh=float2(192,208),p=uv*wh;
+    if(pose==5 && p.x>71. && p.x<125. && p.y>90. && p.y<137.) {
+        float4 base=art.sample(smp,uv,pose);
+        // Mirror one palm about the clasp. Rotate about the wrist, outside
+        // the deforming mesh, so the fingers can't stretch or cross.
+        float2 handPos=float2(abs(local.x-98.)-u.greeting.z,local.y-106.8+u.greeting.w);
+        float2 src=turn(handPos,float2(5.6,11.8),-u.greeting.z*.041);
+        // Filter the small linework at sprite scale to match the painted sleeves.
+        float4 hand=0.;
+        for(int y=-1;y<=1;y++) for(int x=-1;x<=1;x++) {
+            float2 coord=(src+float2(4,3)+float2(x,y)*.36)*8./wh;
+            hand+=art.sample(smp,coord,art.get_array_size()-2)/9.;
+        }
+        hand*=1.-smoothstep(14.4,16.6,src.y);
+        return hand+base*(1.-hand.a);
+    }
+    if ((pose==3 || pose==4) && p.x>38. && p.x<98. && p.y>73. && p.y<138.) {
+        // Reveal hair behind the hand from the original resting pose. Keep the cuff.
+        float4 base=art.sample(smp,uv,pose);
+        float top=smoothstep(92.0,94.0,p.y);
+        float bottom=1.-smoothstep(113.,118.,p.y);
+        float sides=smoothstep(60.,63.,p.x)*(1.-smoothstep(79.,82.,p.x));
+        base=mix(base,art.sample(smp,uv,0),top*bottom*sides);
+        // Undo the two joint transforms in order. Fingertips and palm always
+        // share a rigid transform. Only the wrist seam flexes over four pixels.
+        float2 arm=turn(local,float2(72.,118.),-u.greeting.x);
+        float2 src=turn(arm,float2(74.1,109.),-u.greeting.y*(1.-smoothstep(108.,112.,arm.y)));
+        float4 hand=art.sample(smp,src/wh,art.get_array_size()-1)*(1.-smoothstep(114.,119.,src.y));
+        return hand+base*(1.-hand.a);
+    }
     bool work=pose==1;
     bool left=p.x<(work?87.:96.);
     float2 eye=work?(left?float2(73.5,92.2):float2(102.,90.6)):(left?float2(80.5,88.9):float2(111.,87.9));
@@ -120,13 +154,13 @@ float4 fetchPose(texture2d_array<float> art, int pose, float2 uv, constant Param
 }
 fragment float4 drawPet(Out in [[stage_in]], constant Params &u [[buffer(0)]], texture2d_array<float> art [[texture(0)]]) {
     int pose=int(u.mixin.x);
-    float4 pixel=fetchPose(art,pose,in.uv,u);
-    if(u.mixin.z<.999) pixel=mix(fetchPose(art,int(u.mixin.y),in.uv,u),pixel,u.mixin.z);
+    float4 pixel=fetchPose(art,pose,in.uv,in.local,u);
+    if(u.mixin.z<.999) pixel=mix(fetchPose(art,int(u.mixin.y),in.uv,in.local,u),pixel,u.mixin.z);
     return pixel;
 }
 vertex Out plane(uint id [[vertex_id]]) {
     float2 p=float2(id==1?2.:0.,id==2?2.:0.);
-    return {float4(p*2.-1.,0.,1.),float2(p.x,1.-p.y)*float2(192,208)};
+    return {float4(p*2.-1.,0.,1.),float2(p.x,1.-p.y)*float2(192,208),float2(0)};
 }
 float4 over(float4 bg,float4 fg) {return fg+bg*(1.-fg.a);}
 float4 paint(float3 c,float a){return float4(c*a,a);}

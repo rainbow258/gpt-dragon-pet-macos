@@ -17,5 +17,15 @@ plutil -lint "$app/Contents/Info.plist"
 codesign --force --sign - "$app"
 codesign --verify --strict --deep --verbose=2 "$app"
 "$app/Contents/MacOS/WhiteDragon" --check
-ditto "$app" "build/小龙娘.app"
+# Replace the bundle as a unit. Merging into an old release leaves stale
+# resources behind and invalidates the signature of the new app.
+output="build/小龙娘.app"
+if [[ -e "$output" ]]; then
+    mv "$output" "$stage/old.app"
+fi
+if ! mv "$app" "$output" || ! codesign --verify --strict --deep "$output"; then
+    if [[ -d "$output" ]]; then mv "$output" "$stage/failed.app"; fi
+    if [[ -d "$stage/old.app" ]]; then mv "$stage/old.app" "$output"; fi
+    exit 1
+fi
 echo '构建完成。运行 open "build/小龙娘.app" 启动桌宠。'

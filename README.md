@@ -8,9 +8,13 @@
 
 ## 下载与安装
 
-**[直接下载小龙娘 v1.0.0 · macOS 安装包（DMG，2.8 MB）](https://github.com/rainbow258/gpt-dragon-pet-macos/releases/download/v1.0.0/GPT-Dragon-Pet-v1.0.0-macOS-arm64.dmg)**　·　[发布说明与 SHA-256 校验值](https://github.com/rainbow258/gpt-dragon-pet-macos/releases/tag/v1.0.0)
+**[直接下载小龙娘 v1.0.1 · macOS 安装包（DMG）](https://github.com/rainbow258/gpt-dragon-pet-macos/releases/download/v1.0.1/GPT-Dragon-Pet-v1.0.1-macOS-arm64.dmg)**　·　[发布说明与 SHA-256 校验值](https://github.com/rainbow258/gpt-dragon-pet-macos/releases/tag/v1.0.1)
 
 适用于 Apple Silicon（M 系列芯片）和 macOS 14 或更高版本。无需编译，也可以在没有安装 Codex 的 Mac 上使用。
+
+v1.0.1 修复了挥手时手指扭曲、庆祝时手掌被拉长的问题。点衣服看她挥手，双击看她轻拍两下。
+
+如果已安装旧版，先从菜单栏退出小龙娘，再用新版替换原来的应用。
 
 1. 打开下载的 DMG，将「小龙娘」拖入 Applications（应用程序），然后推出磁盘映像。
 2. 在「应用程序」里打开小龙娘。她会出现在桌面右下角，点菜单栏头像可以调整设置或退出。
