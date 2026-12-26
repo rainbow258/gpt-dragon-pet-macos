@@ -6,7 +6,7 @@ struct Icon {
         let res = dir.appendingPathComponent("Resources")
         let sheet = try XMLDocument(contentsOf: URL(fileURLWithPath:"Art/poses.svg"), options: [.nodeLoadExternalEntitiesNever])
         let tiles = try sheet.nodes(forXPath: "//*[local-name()='image']")
-        guard tiles.count == 8 else { throw CocoaError(.fileReadCorruptFile) }
+        guard tiles.count == 9 else { throw CocoaError(.fileReadCorruptFile) }
         for case let tile as XMLElement in tiles {
             guard let key = tile.attribute(forName: "id")?.stringValue,
                   key.range(of: "^[a-z]+-[0-9]{2}$", options: .regularExpression) != nil,

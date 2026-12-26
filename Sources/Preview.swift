@@ -12,10 +12,10 @@ func demo(_ movie:Bool) throws {
     let fixed=["neutral","eyes","blink","work","typing","clap","wave","happy","nap"]
     for (index,pose) in [Pose.idle,.idle,.idle,.work,.work,.clap,.wave,.smile,.sleep].enumerated() {
         var p=Params()
-        p.mixin=V(Float(pose.rawValue),0,1,1)
+        p.mixin=V(Float(pose.rawValue),0,1,0)
         p.face = index == 1 ? V(1,-1,0.06,0) : .zero
         if index == 2 {p.face.w=1}
-        if index == 4 {p.clock.x=1.11;p.face.w=1}
+        if index == 4 {p.typing=Animation.keystrokes(0.29)}
         p.body.w=0.47
         save(p,fixed[index])
     }

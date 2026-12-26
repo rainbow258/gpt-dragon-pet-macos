@@ -4,6 +4,10 @@ func limit(_ v:Float,_ lo:Float = 0,_ hi:Float = 1)->Float { min(hi,max(lo,v)) }
 func smooth(_ x:Float)->Float { let v=limit(x); return v*v*(3-2*v) }
 struct Params {
     var clock=V.zero, face=V.zero, follow=V.zero, body=V.zero, mixin=V.zero, greeting=V.zero
+    var typing=V.zero, idle=V.zero
+    var features=V.zero,touch=V.zero,effects=V.zero,reach=V.zero,elbow=V.zero
+    var desk=V.zero,physics=V.zero
+    var habit=V.zero,prop=V.zero,secondary=V.zero,fabric=V.zero
 }
 struct Spring {
     var x:Float=0, v:Float=0
@@ -25,15 +29,45 @@ enum Mood: Int {
 }
 final class Animation {
     var mode=Mood.auto, busy=false, tracking=true, doze=true
+    var idleGestures=true
+    private(set) var idleMotion=IdleMotion()
     var gaze=SIMD2<Float>.zero, drag:Float=0
+    var pointerSide:Float=0
     var holding=false, idleSeconds:Double=0
+    private(set) var routine=Routine()
+    private var pickup=Spring(), legs=Spring(), landing=Spring(), wasHeld=false
+    private var pupilX=Spring(),pupilY=Spring(),ear=Spring(),tuft=Spring()
+    private var plume=Spring(),farWing=Spring(),hem=Spring(),sleeves=Spring()
+    private var earAt:Float=5.7
+    private var heldTime:Float=0
+    enum Preview {case work, sleep}
+    private var preview:Preview?
+    private var previewTime:Float=0
+    func demonstrate(_ sequence:Preview) {
+        cancel()
+        routine.start(.rest)
+        preview=sequence;previewTime=0
+    }
+    func play(_ gesture:IdleMotion.Gesture,side:Float=1) {
+        preview=nil;reaction=nil;idleMotion.play(gesture,side:side)
+    }
+    func cancel() {
+        preview=nil;reaction=nil;idleMotion.clear()
+    }
+    func finishedWork() {
+        if pose == .work { routine.finish() }
+        else if !holding { react(.clap) }
+    }
     var pose=Pose.idle, previous=Pose.idle, reaction:Pose?
     private var seconds:Float=0, change:Float=1, age:Float=0, duration:Float=0
     private var joints=V.zero
     private var palms=SIMD2<Float>.zero
+    private var typing=V.zero, typingTime:Float=0
     private var blinkAt:Float=2.73, blinkCount=0
     private var x=Spring(),y=Spring(),head=Spring(),locks=Spring(),tail=Spring(),picked=Spring(),wing=Spring(),nod=Spring()
     func react(_ to:Pose) {
+        preview=nil
+        idleMotion.clear()
         // Ignore repeat triggers while the same hand motion is in progress.
         if (to.isGreeting || to == .clap) && reaction == to && pose == to { return }
         reaction=to; age=0
@@ -67,46 +101,140 @@ final class Animation {
         let lift=beat(0.35,0.54,0.77) + 0.8*beat(0.90,1.09,1.34)
         return SIMD2(4.1*open+0.8*settle,0.96*lift-0.55*open)
     }
+    // Contact times alternate between the two hands. Short clusters are
+    // separated by reading pauses with both sets of fingers near the keys.
+    private static let taps:[Float] = [
+        0.22,0.39,0.55,0.71,0.93,1.10,1.29,1.51,
+        1.95,2.09,2.26,2.42,2.64,2.83,3.04,3.22,3.41,3.61,
+        4.19,4.40,4.56,4.71,4.89,5.10,5.37,5.58
+    ]
+    static func keystrokes(_ t:Float)->V {
+        var result=V.zero
+        for (index,contact) in taps.enumerated() {
+            let phase=t-contact
+            if phase < -0.24 { break }
+            if phase > 0.20 { continue }
+            let hand=index%2
+            let reach=Float((index*3)%7-3)/3
+            let up=smooth((phase+0.227)/0.127)*smooth(-phase/0.100)
+            let rebound=smooth((phase-0.018)/0.084)*smooth((0.196-phase)/0.094)
+            result[hand]=max(result[hand],up*(0.91+0.09*reach)+0.36*rebound)
+            result[2+hand]+=reach*smooth((phase+0.21)/0.14)*smooth((0.15-phase)/0.12)
+        }
+        return result
+    }
     @discardableResult func frame(_ delta:Float)->Params {
         let dt=limit(delta,0.0001,0.05)
         seconds+=dt;age+=dt;change+=dt
         let t=seconds
         if age>duration {reaction=nil}
-        let work=(mode == .auto && busy) || mode == .work
-        let nap=mode == .nap || (!work && doze && idleSeconds>180)
-        let target=holding ? Pose.smile : (reaction ?? (nap ? .sleep : (work ? .work : .idle)))
+        if holding {cancel()}
+        if wasHeld && !holding {landing.v=15;react(.smile)}
+        var work=(mode == .auto && busy) || mode == .work
+        var nap=mode == .nap || (!work && doze && idleSeconds>180)
+        // A preview borrows the normal timelines without changing saved settings.
+        if let sequence=preview {
+            let before=previewTime
+            previewTime+=dt
+            work=sequence == .work && previewTime<6.2
+            nap=sequence == .sleep && previewTime<4.5
+            if sequence == .work {
+                if before<3.4 && previewTime>=3.4 {routine.start(.reading)}
+                if before<6.2 && previewTime>=6.2 {routine.finish()}
+                if previewTime>7.5 {preview=nil}
+            } else if previewTime>6.85 {preview=nil}
+        }
+        wasHeld=holding
+        heldTime=holding ? heldTime+dt:0
+        pickup.step(holding ? 1:0,dt,17,0.86)
+        legs.step(holding ? 0.63*sin(heldTime*7.8)+drag:0,dt,12,0.41)
+        landing.step(0,dt,15,0.43)
+        let clapDue=routine.waitingForClap && !work && !holding && !idleMotion.explicit && reaction==nil
+        let normal=routine.update(dt,work:work,nap:nap,interrupted:holding || reaction != nil || idleMotion.explicit)
+        if clapDue && routine.stage != .closing {react(.clap)}
+        let target=holding ? Pose.smile : (reaction ?? normal)
         if target != pose {
             previous=pose;pose=target;change=0
-            nod.v=4.8
+            nod.v=(pose == .work || previous == .work || pose == .sleep || previous == .sleep) ? 0.6:4.8
         }
-        let focus:Float=pose == .sleep ? 0 : (tracking ? 1 : 0)
-        x.step(gaze.x*focus,dt,10); y.step(gaze.y*focus,dt,11)
+        // Ambient gaze eases back to centre when the mouse rests. Keep its
+        // direction separately for the occasional peek, and let a blink finish.
+        let cursor=abs(gaze.x)>0.05 ? gaze.x:pointerSide
+        let inBlink=t>=blinkAt && t<blinkAt+0.29
+        let allowed=idleGestures && pose == .idle && routine.stage == .rest
+        var idle=idleMotion.step(dt,allowed:allowed,cursor:tracking ? cursor:0,blinking:inBlink)
+        var desk=V.zero
+        routine.poseOffsets(&idle,desk:&desk)
+        let focus:Float=pose == .sleep || !tracking ? 0 : (1-idle.habit.y)
+        let desiredX=gaze.x*focus*(1-abs(idle.look))+idle.look
+        let desiredY=gaze.y*focus*(1-abs(idle.pitch))+idle.pitch
+        // Eyes lead a turn. Ease the cheeks and head in after them.
+        pupilX.step(desiredX,dt,26,0.86);pupilY.step(desiredY,dt,23,0.89)
+        let reading=idle.habit.x==2 ? idle.habit.z:0
+        x.step(desiredX*(1-0.65*reading),dt,9); y.step(desiredY,dt,10)
         picked.step(drag,dt,12,0.56)
         let a=age/max(0.01,duration)
         let joy:Float=pose == .clap || pose == .smile || pose == .wink ? 1 : 0
-        let napF:Float=pose == .sleep ? 1 : 0
+        let changingPosture=(pose == .idle && (previous == .sleep || previous == .work))
+            || (previous == .idle && (pose == .sleep || pose == .work))
+        let blend=smooth(change/(changingPosture ? 0.232:0.112))
+        let napF:Float=pose == .sleep ? blend:(previous == .sleep ? 1-blend:0)
         let poseTilt:Float=(pose == .shy ? -0.057 : 0)+(pose == .smile ? 0.052 : 0)
-        let tilt=0.063*x.x + 0.017*sin(t*1.24) + poseTilt
+        let tilt=0.063*x.x + 0.017*sin(t*1.24) + poseTilt + idle.tilt
         head.step(tilt,dt,7.4,0.68)
         locks.step(head.x*8+0.47*sin(t*1.96)-picked.x,dt,5.5,0.56)
         let active:Float=pose == .work ? 1 : 0
-        tail.step((1-0.5*napF)*sin(t*1.94+0.36*sin(t*1.3)) + 0.5*joy*sin(t*8),dt,6,0.61)
-        wing.step(sin(t*2.35)*0.57 + (joy+abs(picked.x))*sin(t*11)*0.86-0.68*napF,dt,13,0.57)
+        let tailTarget=(1-0.5*napF)*sin(t*1.94+0.36*sin(t*1.3)) + 0.5*joy*sin(t*8)
+        tail.step(tailTarget+idle.tail,dt,6,0.61)
+        let wingTarget=sin(t*2.35)*0.57 + (joy+abs(picked.x))*sin(t*11)*0.86-0.68*napF
+        wing.step(wingTarget+idle.wings+pickup.x*0.94*sin(heldTime*14),dt,13,0.57)
+        if t>=earAt {
+            earAt=t+Float.random(in:6.8...14.7)
+            if pose == .idle && routine.stage == .rest {ear.v+=18}
+        }
+        let perk=abs(idle.touch.x)+idle.effects.z+idle.features.y*0.55
+        ear.step(perk*0.73+abs(head.v)*0.48-napF*0.32,dt,21,0.38)
+        tuft.step(joy*0.44+perk*0.81-0.74*napF-0.47*y.x+0.15*sin(t*2.3)-0.43*landing.x,dt,11,0.43)
+        plume.step(tail.x,dt,8.3,0.62)
+        farWing.step(wing.x+0.15*sin(t*1.57),dt,20,0.72)
+        hem.step(picked.x*1.4+head.v*0.6+landing.x*0.74+0.26*sin(t*1.83),dt,8,0.49)
+        sleeves.step(idle.arms+0.21*idle.lift+0.93*landing.x+0.31*sin(t*1.88),dt,12,0.54)
         nod.step(0,dt,13,0.52)
+        // Each idle gesture already has a blink. Keep spontaneous blinks
+        // outside that window so the lids don't flick open and shut twice.
+        if (idleMotion.current != nil || routine.paused || routine.stage == .bedtime || routine.stage == .waking) && blinkAt >= t-dt && blinkAt < t+0.6 {
+            blinkAt=t+0.6
+        }
         let blinkAge=t-blinkAt
         let closed=smooth(blinkAge/0.089)*(1-smooth((blinkAge-0.115)/0.135))
         if blinkAge>0.29 {blinkAt+=([4.4,3.01,0.41,4.76,3.8,5.3,2.99] as [Float])[blinkCount%7];blinkCount+=1}
         let breathing=sin(t*1.88)+0.14*sin(t*3.76+0.9)
         let echo=0.12*sin(t*1.3)
         let bounce=pose == .clap ? 8*abs(sin(min(age,1.12)*5.61))*max(0,1-age*0.72) : 0
-        let hop=Float(bounce)+(holding ? 4 : 0)
+        let hop=Float(bounce)+pickup.x*7
         let lean=head.x+joy*0.039*sin(age*6.8)+napF*0.058
         var params=Params()
         params.clock=V(t,breathing,hop,nod.x)
-        params.face=V(x.x*0.94+echo,y.x*0.91+active*0.17*sin(4.1*t)+napF*0.8,lean,closed)
+        params.face=V(x.x*0.94+echo,y.x*0.91+active*0.17*sin(4.1*t)+napF*0.8,lean,max(closed,idle.blink))
         params.follow=V(locks.x-head.x*8,locks.x,tail.x,wing.x)
         params.body=V(picked.x,joy*(1+0.59*sin(t*6.9)),napF,holding ? (t*0.7).truncatingRemainder(dividingBy:1) : min(a,1))
-        params.mixin=V(Float(pose.rawValue),Float(previous.rawValue),smooth(change/0.112),smooth(1.8+2.1*sin(t*1.66)))
+        params.idle=V(idle.lift,idle.arms,idle.happyEyes,0)
+        params.effects=idle.effects;params.features=idle.features;params.touch=idle.touch
+        params.reach=idle.reach;params.elbow=idle.elbow;params.desk=desk
+        params.physics=V(legs.x,landing.x,pickup.x,0)
+        params.habit=idle.habit;params.prop=idle.prop
+        params.secondary=V(ear.x,tuft.x,plume.x,farWing.x)
+        params.fabric=V(pupilX.x-x.x,pupilY.x-y.x,hem.x,sleeves.x)
+        params.mixin=V(Float(pose.rawValue),Float(previous.rawValue),blend,idle.smile)
+        if routine.stage == .sitting {typingTime=0;typing = .zero}
+        else if pose == .work && routine.stage == .typing {
+            typingTime=(typingTime+dt).truncatingRemainder(dividingBy:6.0)
+            typing=Self.keystrokes(typingTime)
+        } else if pose == .work {
+            typing *= max(0,1-dt*21)
+            if routine.stage == .reading {typingTime=0}
+        } else if previous != .work || params.mixin.z >= 1 { typing = .zero }
+        params.typing=typing
         if pose.isGreeting {
             let target=Self.greeting(a)
             joints += (target-joints)*min(1,dt*24)

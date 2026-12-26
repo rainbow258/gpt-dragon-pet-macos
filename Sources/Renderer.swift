@@ -10,10 +10,20 @@ final class Renderer {
     let queue:MTLCommandQueue
     let pipeline:MTLRenderPipelineState, fx:MTLRenderPipelineState
     let art:MTLTexture, triangles:MTLBuffer
+    let costume:Costume
+    // Each in-flight command owns its painted cuffs and props until the GPU
+    // has finished reading them. The idle loop doesn't rasterize anything.
+    private var layers=[(MTLTexture,MTLCommandBuffer?)]()
+    private var layerIndex=0
+    private lazy var paintContext=CGContext(data:nil,width:432,height:372,bitsPerComponent:8,bytesPerRow:432*4,
+        space:CGColorSpace(name:CGColorSpace.sRGB)!,bitmapInfo:CGImageAlphaInfo.premultipliedLast.rawValue)!
+    private var visibleHabit=V.zero
+    private var seated=false
     var masks=[[UInt8]]()
     init() throws {
         guard let device=MTLCreateSystemDefaultDevice(),let q=device.makeCommandQueue() else { throw Fault("无法启动 Metal") }
         gpu=device;queue=q
+        costume=try Costume()
         let library=try device.makeLibrary(source:String(contentsOf:root.appendingPathComponent("Rig.metal"),encoding:.utf8),options:nil)
         func pipelineFor(_ vertex:String,_ fragment:String) throws -> MTLRenderPipelineState {
             let d=MTLRenderPipelineDescriptor()
@@ -32,8 +42,11 @@ final class Renderer {
         }}
         triangles=device.makeBuffer(bytes:indices,length:indices.count*2,options:.storageModeShared)!
         let desc=MTLTextureDescriptor.texture2DDescriptor(pixelFormat:.rgba8Unorm,width:192,height:208,mipmapped:false)
-        desc.textureType = .type2DArray;desc.arrayLength=Pose.allCases.count+2;desc.storageMode = .shared
+        desc.textureType = .type2DArray;desc.arrayLength=Pose.allCases.count+8;desc.storageMode = .shared
         art=device.makeTexture(descriptor:desc)!
+        let overlayDesc=MTLTextureDescriptor.texture2DDescriptor(pixelFormat:.rgba8Unorm,width:432,height:372,mipmapped:false)
+        overlayDesc.storageMode = .shared;overlayDesc.usage = .shaderRead
+        for _ in 0..<3 { layers.append((device.makeTexture(descriptor:overlayDesc)!,nil)) }
         // Isolate the raised hand from the original happy greeting. Both greetings
         // use this exact silhouette, including the gaps between the fingers.
         let hand = CGMutablePath()
@@ -49,7 +62,7 @@ final class Renderer {
             .init(x:76.8,y:116.7), .init(x:71.3,y:121.5), .init(x:70.1,y:124.8)
         ]
         hand.addLines(between:outline); hand.closeSubpath()
-        // The last two array slices hold the clap and wave overlays.
+        // Overlay order matches the relative slice indices in Rig.metal.
         @discardableResult func upload(_ slice:Int, _ paint:(CGContext)->Void) -> [UInt8] {
             var pixels=[UInt8](repeating:0,count:192*208*4)
             pixels.withUnsafeMutableBytes { bytes in
@@ -59,16 +72,46 @@ final class Renderer {
             }
             return pixels
         }
-        upload(Pose.allCases.count,ClapArt.palm)
+        let overlay=Pose.allCases.count+5
+        upload(12){ $0.draw(costume.folded,in:CGRect(x:0,y:0,width:192,height:208)) }
+        upload(Pose.allCases.count+2){LayerArt($0,scale:4).sleeve(costume.rest)}
+        upload(overlay,TypingArt.hands)
+        upload(overlay+1,ClapArt.palm)
+        var resting:CGImage?
         for state in Pose.allCases {
             let file=root.appendingPathComponent("frames/"+state.file+".png")
             guard let src=CGImageSourceCreateWithURL(file as CFURL,nil),let image=CGImageSourceCreateImageAtIndex(src,0,nil), image.width==192,image.height==208 else{throw Fault("缺少原画 "+file.path)}
             let pixels=upload(state.rawValue) { ctx in
                 ctx.draw(image,in:CGRect(x:0,y:0,width:192,height:208))
                 if state == .clap { ClapArt.collar(ctx) }
+                if state == .work { TypingArt.keyboard(ctx) }
+            }
+            if state == .idle {
+                resting=image
+                upload(Pose.allCases.count) {ctx in
+                    ctx.draw(image,in:CGRect(x:0,y:0,width:192,height:208))
+                    LayerArt(ctx).behindSleeve()
+                }
+                upload(Pose.allCases.count+3) {ctx in
+                    ctx.draw(image,in:CGRect(x:0,y:0,width:192,height:208))
+                    for mirror in [false,true] {
+                        ctx.saveGState()
+                        if mirror {ctx.translateBy(x:192,y:0);ctx.scaleBy(x:-1,y:1)}
+                        LayerArt(ctx).behindSleeve()
+                        ctx.restoreGState()
+                    }
+                }
+            }
+            if state == .work,let resting {
+                upload(Pose.allCases.count+1) {ctx in
+                    ctx.draw(image,in:CGRect(x:0,y:0,width:192,height:208))
+                    TypingArt.keyboard(ctx)
+                    ctx.translateBy(x:0,y:208);ctx.scaleBy(x:1,y:-1)
+                    LayerArt(ctx).behindLaptop(resting)
+                }
             }
             if state == .wink {
-                upload(Pose.allCases.count+1) { ctx in
+                upload(overlay+2) { ctx in
                     ctx.translateBy(x:0,y:208);ctx.scaleBy(x:1,y:-1)
                     ctx.addPath(hand);ctx.clip()
                     ctx.translateBy(x:0,y:208);ctx.scaleBy(x:1,y:-1)
@@ -81,9 +124,32 @@ final class Renderer {
     func hit(_ pos:CGPoint, _ pose:Pose)->Bool {
         let x=Int(pos.x),y=Int(pos.y)
         guard x>=5,y>=5,x<187,y<203 else {return false}
+        // The sleeves and swinging shoes sometimes extend past the idle
+        // silhouette. Read the CPU overlay, never a GPU framebuffer.
+        if pose == .idle && visibleHabit.y>0.6 && (25..<167).contains(x) && y>84 {
+            let alpha=paintContext.data!.assumingMemoryBound(to:UInt8.self)
+            if alpha[3*(y-84)*paintContext.bytesPerRow+(x-24)*12+3]>65 {return true}
+            if seated && y>154 {return false}
+        }
         let m=masks[pose.rawValue]
         for dy in [-4,0,4] {for dx in [-4,0,4] { if m[(y+dy)*192+x+dx]>70 {return true} }}
         return false
+    }
+    private func accessories(_ u:Params,_ buf:MTLCommandBuffer)->MTLTexture {
+        visibleHabit=u.habit
+        seated=u.habit.x==4 && u.prop.w>0.5
+        guard u.habit.y>0 else {return layers[0].0}
+        layerIndex=(layerIndex+1)%layers.count
+        let (texture,previous)=layers[layerIndex]
+        previous?.waitUntilCompleted()
+        let ctx=paintContext
+        ctx.clear(CGRect(x:0,y:0,width:432,height:372))
+        ctx.saveGState()
+        LeisureArt(c:ctx,u:u,costume:costume).render()
+        ctx.restoreGState()
+        texture.replace(region:MTLRegionMake2D(0,0,432,372),mipmapLevel:0,withBytes:ctx.data!,bytesPerRow:ctx.bytesPerRow)
+        layers[layerIndex].1=buf
+        return texture
     }
     @discardableResult func draw(_ params:Params,_ target:MTLTexture,_ drawable:CAMetalDrawable?=nil)->MTLCommandBuffer {
         var u=params
@@ -97,8 +163,9 @@ final class Renderer {
         e.setVertexBytes(&u,length:MemoryLayout<Params>.stride,index:0)
         e.setFragmentBytes(&u,length:MemoryLayout<Params>.stride,index:0)
         e.setFragmentTexture(art,index:0)
+        e.setFragmentTexture(accessories(params,buf),index:1)
         e.drawIndexedPrimitives(type:.triangle,indexCount:96*104*6,indexType:.uint16,indexBuffer:triangles,indexBufferOffset:0)
-        if u.mixin.x>1.5 {
+        if u.mixin.x>1.5 || u.effects != .zero || u.touch.x != 0 {
             e.setRenderPipelineState(fx);e.drawPrimitives(type:.triangle,vertexStart:0,vertexCount:3)
         }
         e.endEncoding()

@@ -27,24 +27,31 @@ final class Activity {
         }
     }
     private var cursors = [URL:Cursor]()
+    private var changes:SessionChanges?
+    func pause() {
+        changes=nil
+        cursors.removeAll()
+    }
     private let root: URL
     init(root: URL? = nil) {
         let home=ProcessInfo.processInfo.environment["CODEX_HOME"].map{URL(fileURLWithPath:$0)} ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".codex")
-        self.root=root ?? home.appendingPathComponent("sessions")
+        self.root=(root ?? home.appendingPathComponent("sessions")).resolvingSymlinksInPath()
     }
     func poll() -> Bool {
         let now=Date(), fm=FileManager.default
         let fmt=DateFormatter()
         fmt.locale=Locale(identifier:"en_US_POSIX")
         fmt.dateFormat="yyyy/MM/dd"
-        var dirs = Set<URL>()
+        if changes == nil { changes=SessionChanges(root:root) }
+        var dirs=changes!.additionalDays(now:now)
         for zone in [TimeZone.current,TimeZone(secondsFromGMT:0)!] {
             fmt.timeZone=zone
             for d in [0.0, -86400.0] {
                 dirs.insert(root.appendingPathComponent(fmt.string(from:now.addingTimeInterval(d)),isDirectory:true))
             }
         }
-        var files=Set<URL>()
+        // Refresh metadata for tracked files even if the directory is quiet.
+        var files=Set(cursors.keys.map{URL(fileURLWithPath:$0.path,isDirectory:false)})
         for dir in dirs {
             if let children=try? fm.contentsOfDirectory(at:dir,includingPropertiesForKeys:[.contentModificationDateKey,.fileSizeKey,.isRegularFileKey,.isSymbolicLinkKey]) {
                 files.formUnion(children.filter{$0.pathExtension=="jsonl" && $0.lastPathComponent.hasPrefix("rollout-")})
@@ -72,7 +79,6 @@ final class Activity {
             }
             if cur.working {active=true}
         }
-        cursors=cursors.filter{files.contains($0.key)}
         return active
     }
 }
