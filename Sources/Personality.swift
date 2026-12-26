@@ -6,12 +6,19 @@ extension IdleMotion {
         case glance,stretch,nod,tailPlay,fringe,peek,butterfly,drowsy,sneeze
         case tea,book,wish,swing
         case horn,cheek,wing,tailTap,nuzzle,bedtime,waking
+        case morning, welcome, curious, dizzy, yawn, edge, bookNap
         static let habits:[Gesture]=[.glance,.stretch,.nod,.tailPlay,.fringe,.peek,.butterfly,.drowsy,.sneeze,.tea,.book,.wish,.swing]
         var title:String {
-            ["歪头张望","舒展翅膀","眯眼点头","玩尾巴","整理刘海","偷偷看你","蝴蝶落在角上","打个盹儿","打喷嚏","喝奶茶","看书翻页","闭眼许愿","坐下晃腿","摸龙角","戳脸颊","摸翅膀","戳尾巴","蹭蹭","准备睡觉","睡醒"][rawValue]
+            ["歪头张望","舒展翅膀","眯眼点头","玩尾巴","整理刘海","偷偷看你","蝴蝶落在角上","打个盹儿","打喷嚏","喝奶茶","看书翻页","闭眼许愿","坐下晃腿","摸龙角","戳脸颊","摸翅膀","戳尾巴","蹭蹭","准备睡觉","睡醒",
+             "早安伸懒腰","欢迎回来","好奇歪头","绕晕眨眼","困倦哈欠","探出屏幕边缘","抱书打盹"][rawValue]
         }
         var duration:Float {
             switch self {
+            case .morning:return 3.8
+            case .bookNap:return 11.75
+            case .edge:return 3.45
+            case .dizzy:return 2.32
+            case .yawn:return 3.2
             case .glance,.stretch,.nod:return 2.5
             case .butterfly:return 5.3
             case .tea:return 5.9
@@ -33,9 +40,14 @@ extension IdleMotion {
         var happyEyes:Float=0, blink:Float=0, wings:Float=0, tail:Float=0, arms:Float=0
         var features=V.zero, touch=V.zero, effects=V.zero
         var reach=V.zero, elbow=V.zero
-        var habit=V.zero, prop=V.zero
+        var armTarget:ArmTarget?
+        struct ArmTarget {
+            let amount:Float, wrist:SIMD2<Float>, bend:SIMD2<Float>, angle:Float
+        }
+        var habit=V.zero, prop=V.zero, slide:Float=0
         // The arm bends at the elbow. Never scale the fingertip artwork.
         mutating func reachTo(_ amount:Float, wrist:SIMD2<Float>, bend:SIMD2<Float>, angle:Float) {
+            armTarget=ArmTarget(amount:amount,wrist:wrist,bend:bend,angle:angle)
             let rest=SIMD2<Float>(69,139), mid=SIMD2<Float>(77,129)
             let arc=sin(Float.pi*amount)
             let raising=wrist.y<110
@@ -64,6 +76,8 @@ extension IdleMotion {
         }
         var s=Offset()
         switch g {
+        case .morning,.welcome,.curious,.dizzy,.yawn,.edge,.bookNap:
+            return living(g,t,side)
         case .tea,.book,.wish,.swing:
             return leisure(g,t)
         case .tailPlay:
@@ -127,7 +141,7 @@ extension IdleMotion {
             let h=pulse(0,0.30,1.0,0.56)
             s.look=h*limit(cursor*1.6+0.39*sin(t*6),-1,1)
             s.tilt=h*(0.069*side+0.085*sin(t*5.6));s.lift=h*(2.67+1.9*sin(t*6.6))
-            s.happyEyes=1;s.blink=pulse(0.06,0.17,1.06,0.27);s.smile=h;s.features.y=h
+            s.happyEyes=1;s.blink=pulse(0.08,0.32,0.89,0.29);s.smile=h;s.features.y=h
             s.tail=1.42*h*sin(5*t)
         case .bedtime:
             let rub=pulse(0,0.76,0.57,0.76)

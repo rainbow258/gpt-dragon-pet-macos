@@ -8,6 +8,11 @@ struct IdleMotion {
     private var bag=[Gesture]()
     private(set) var explicit=false
     private var last:Gesture?
+    var light=Daylight.daytime
+    var holdBook=false
+    mutating func schedule(_ g:Gesture,side:Float) {
+        current=g;explicit=false;elapsed=0;direction=side
+    }
     mutating func play(_ gesture:Gesture, side:Float=1) {
         current=gesture;explicit=true;elapsed=0;direction=side
     }
@@ -20,7 +25,7 @@ struct IdleMotion {
             delay-=dt
             if delay>0 || blinking {return Offset()}
             if bag.isEmpty {
-                bag=Gesture.habits.shuffled()
+                bag=light.habits()
                 if bag.last==last {bag.swapAt(0,bag.count-1)}
             }
             current=bag.removeLast();last=current
@@ -28,7 +33,7 @@ struct IdleMotion {
             elapsed=0
         }
         guard let gesture=current else {return Offset()}
-        elapsed+=dt
+        if !(gesture == .bookNap && holdBook && elapsed>=8.8) {elapsed+=dt}
         let t=elapsed
         func pulse(_ start:Float,_ rise:Float,_ hold:Float,_ fall:Float)->Float {
             smooth((t-start)/rise)*smooth((start+rise+hold+fall-t)/fall)

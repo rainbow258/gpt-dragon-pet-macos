@@ -82,6 +82,7 @@ func checks() throws {
     }
     for rate in [30,60] {
         let dt=1/Float(rate)
+        livingChecks(r,rate:rate)
         let looking=Animation()
         looking.gaze=SIMD2<Float>(1,0)
         let glance=looking.frame(dt)
@@ -244,9 +245,10 @@ func checks() throws {
         let interrupted=Animation()
         for _ in 0..<(5*rate) {interrupted.frame(dt)}
         precondition(interrupted.idleMotion.current != nil)
-        interrupted.busy=true;interrupted.frame(dt)
-        precondition(interrupted.idleMotion.current == nil && interrupted.routine.stage == .sitting)
-        for _ in 0..<rate {interrupted.frame(dt)}
+        interrupted.busy=true;let handoff=interrupted.frame(dt)
+        precondition(interrupted.idleMotion.current == nil)
+        precondition(interrupted.routine.stage == (handoff.habit.y>0 || handoff.reach.z>0 ? .rest:.sitting))
+        for _ in 0..<Int(1.15*Float(rate)) {interrupted.frame(dt)}
         precondition(interrupted.pose == .work)
         let carry=Animation()
         carry.holding=true
@@ -306,6 +308,7 @@ func checks() throws {
             precondition(peaks == 2 && last == 0 && test.pose == .idle)
         }
     }
+    print("OK • daily rhythm, book nap, work breaks, strokes, orbit, edge pixels and prop handoffs, 30/60 fps")
     print("OK • tea, page turn and eye scan, starlight wish, leg swing, visible props and interruptions, 30/60 fps")
     print("OK • thirteen habits, hit zones, repeated clicks, arm motion, closed eyes through sleep, pickup and landing, 30/60 fps")
     print("OK • sessions, both typing modes, hand pixels, opening, reading, closing, interruption, 30/60 fps")

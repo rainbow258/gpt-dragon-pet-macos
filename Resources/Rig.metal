@@ -15,7 +15,8 @@ struct Params {
     float4 effects;  // butterfly, breath, surprise
     float4 reach, elbow; // wrist, blend, angle and elbow position
     float4 desk;     // hinge closure, seated dip, look up, gather hands
-    float4 physics;  // leg swing, impact, pickup
+    float4 physics;  // leg swing, impact, pickup, peek angle
+    float4 natural; // edge displacement, catchlight, forelock lag, tail curl
     float4 habit, prop; // activity, hands, reach, time and prop articulation
     float4 secondary;   // ear, forelock, distal tail, far wing
     float4 fabric;      // eye lead xy, skirt, cuffs
@@ -50,6 +51,9 @@ vertex Out rig(uint id [[vertex_id]], constant Params &u [[buffer(0)]]) {
     float distal=influence(o,float2(42.,156.),float2(22.,23.));
     float2 lower=turn(o,float2(68,153),mix(u.follow.z,u.secondary.z,distal)*.22);
     q+=tail*(lower-o);
+    // The tip coils around a point on the outside of the skirt.
+    float curl=u.natural.w*distal*(1.-u.habit.y);
+    q+=curl*(turn(o,float2(46.,167.),.32)-o+float2(1.1,-1.3));
     float pull=u.touch.z;
     float tip=influence(o,float2(46,157),float2(20,23));
     q+=tip*float2(7.*max(pull,0.)-3.*min(pull,0.),7.*pull);
@@ -68,6 +72,10 @@ vertex Out rig(uint id [[vertex_id]], constant Params &u [[buffer(0)]]) {
     q+=wing*(flap-o);
     float hair=smoothstep(28.,52.,ax)*smoothstep(65.,94.,o.y)*(1.-smoothstep(103.,127.,o.y));
     q.x+=hair*(u.follow.y*2.4+u.follow.x*3.0);
+    float tips=smoothstep(40.,58.,ax)*smoothstep(105.,139.,o.y)*(1.-smoothstep(142.,156.,o.y));
+    q.x+=tips*u.natural.z*1.55;
+    float fringe=influence(o,float2(N.x,67.),float2(27.,21.));
+    q.x+=fringe*u.natural.z*.84*(1.-smoothstep(73.,82.,o.y));
     q.y+=hair*side*u.follow.y;
     // Neck pitch and yaw include depth, with the face in front of the hair and ears.
     float2 r=o-N;
@@ -124,7 +132,8 @@ vertex Out rig(uint id [[vertex_id]], constant Params &u [[buffer(0)]]) {
     // Secondary motion when picked up. All bones inherit the root transform.
     q=turn(q,float2(96.,69.),drag*.125);
     q.y-=hop;
-    q.x+=drag*3.;
+    q=turn(q,float2(96.,87.),u.physics.w);
+    q.x+=drag*3.+u.natural.x;
     return {float4((q.x-96.)/96.,(104.-q.y)/104.,0,1),o/float2(192.,208.),local};
 }
 constexpr sampler smp(filter::linear,address::clamp_to_zero);
@@ -199,6 +208,11 @@ float4 fetchPose(texture2d_array<float> art, int pose, float2 uv, float2 local, 
         float reading=u.habit.x==2.?u.habit.z:0.;
         float2 shift=(work?float2(.35,.25):float2(1.35,1.04)+reading*float2(.64,.57))*gaze*k;
         float4 col=art.sample(smp,(p-shift)/wh,pose);
+        // Light follows the existing iris. Fade before the lash crosses it.
+        float2 shine=a-shift+float2(1.62,work?.25:1.06);
+        float lit=influence(shine,float2(0.),float2(1.56,1.39))*u.natural.y;
+        lit*=1.-smoothstep(.02,.32,blink);
+        col.rgb=mix(col.rgb,float3(.99,.98,1.),lit);
         if(blink<=0.) return col;
         // The stretch and nod share the artist's happy lashes and cheek tint.
         // Close from both edges of the iris instead of dissolving the two eyes.
@@ -210,7 +224,10 @@ float4 fetchPose(texture2d_array<float> art, int pose, float2 uv, float2 local, 
         float openY=(work?-3.6:-5.7)+1.55*arch-.46*outer;
         float restY=1.22-1.6*arch-.21*outer;
         float happyY=(left?.34:-.65)+1.36*arch+.42*outer;
-        float lid=mix(openY,mix(restY,happyY,joy),blink);
+        // Preserve the curve of the upper lash through the half-blink.
+        // Linear interpolation alone flattens the two opposing arcs.
+        float arc=.91*sin(3.141593*blink)*(1.-joy)*(1.-min(1.,arch));
+        float lid=mix(openY,mix(restY,happyY,joy),blink)-arc;
         float lower=mix((work?5.2:6.4)-1.7*arch,lid,smoothstep(.34,1.,blink));
         float edge=1.-smoothstep(.91,1.15,abs(x));
         float mask=edge*smoothstep(-8.9,-6.65,a.y)*(1.-smoothstep(5.95,7.65,a.y));
@@ -241,7 +258,8 @@ float4 fetchPose(texture2d_array<float> art, int pose, float2 uv, float2 local, 
         float2 inkUV=anchor+float2(sx*(left?6.1:7.15),dy*1.05-offset);
         float4 ink=art.sample(smp,inkUV/wh,7);
         float density=(1.-smoothstep(.24,.93,ink.r))*(1.-smoothstep(.8,1.12,abs(sx)));
-        density*=1.-smoothstep(1.12,2.08,abs(dy));
+        density*=1.-smoothstep(1.04,1.92,abs(dy)+.61*smoothstep(.56,1.,abs(sx)));
+        density*=1.-.25*smoothstep(.67,1.,abs(sx));
         col=mix(col,ink,density*smoothstep(0.,.22,blink));
         if(joy>0.){
             float rim=(1.-smoothstep(10.5,12.8,abs(a.x)))*(1.-smoothstep(7.6,9.8,abs(a.y)));
@@ -375,7 +393,7 @@ float4 pastime(float4 base,Out in,constant Params &u,texture2d_array<float> art,
     float2 local=in.local+float2(0.,u.idle.x);
     if(u.habit.x>=3.) {
         bool sit=u.habit.x==4.;
-        float settle=sit ? u.prop.w:0.;
+        float settle=sit ? step(.5,u.prop.w):0.;
         float lap=smoothstep(107.,132.,p.y);
         float rise=sit ? -3.8*settle : 3.3*u.prop.x;
         float2 folded=p+float2(2.,rise*lap*(1.-smoothstep(135.,151.,p.y)));
@@ -401,14 +419,16 @@ float4 pastime(float4 base,Out in,constant Params &u,texture2d_array<float> art,
         top+=.86*sin(ax*.93)+.68*sin(ax*.58);
         layer*=smoothstep(top-1.65,top+1.65,p.y);
     }
-    return mix(base,over(clear,layer),smoothstep(.36,.64,u.habit.y));
+    // The base already contains two hands. Switch the complete silhouette
+    // on the low beat, so even a slow capture cannot expose a second pair.
+    return over(clear,layer);
 }
 fragment float4 drawPet(Out in [[stage_in]], constant Params &u [[buffer(0)]], texture2d_array<float> art [[texture(0)]],texture2d<float> props [[texture(1)]]) {
     int pose=int(u.mixin.x),old=int(u.mixin.y);
     float fade=u.mixin.z;
     if(fade>=.999) {
         float4 base=layer(art,pose,in.uv,in.local,u);
-        if(pose==0 && u.habit.y>0.) return pastime(base,in,u,art,props);
+        if(pose==0 && u.habit.y>=.5) return pastime(base,in,u,art,props);
         return base;
     }
     float2 p=in.uv*float2(192,208);
@@ -443,7 +463,7 @@ fragment float4 drawPet(Out in [[stage_in]], constant Params &u [[buffer(0)]], t
         float knees=smoothstep(146.,173.,p.y);
         float beat=.43+.13*lower-.19*knees;
         float span=mix(.059,.046,lower);
-        float blend=smoothstep(beat-span,beat+span,seated);
+        float blend=mix(smoothstep(beat-span,beat+span,seated),step(beat,seated),lower);
         return mix(standingArt,seatedArt,blend);
     }
     if((pose==7 && old==0)||(pose==0 && old==7)){
@@ -465,7 +485,8 @@ fragment float4 drawPet(Out in [[stage_in]], constant Params &u [[buffer(0)]], t
     }
     float4 prev=layer(art,old,in.uv,in.local,u);
     float4 next=layer(art,pose,in.uv,in.local,u);
-    return mix(prev,next,fade);
+    float single=smoothstep(.15,.85,fade);
+    return mix(prev,next,single);
 }
 vertex Out plane(uint id [[vertex_id]]) {
     float2 p=float2(id==1?2.:0.,id==2?2.:0.);
@@ -476,7 +497,7 @@ float star(float2 q){
     return 1.-smoothstep(.84,1.04,v.x+v.y+3.8*v.x*v.y);
 }
 fragment float4 extras(Out in [[stage_in]],constant Params &u [[buffer(0)]]){
-    float2 p=in.uv;
+    float2 p=turn(in.uv-float2(u.natural.x,0.),float2(96.,87.),-u.physics.w);
     float4 out=0.;
     float phase=u.body.w;
     int pose=int(u.mixin.x);
@@ -487,7 +508,8 @@ fragment float4 extras(Out in [[stage_in]],constant Params &u [[buffer(0)]]){
         float strength=abs(u.touch.x);
         float2 center=turn(u.touch.x<0.?float2(61,45):float2(131,41),pivot,u.face.z)+motion;
         float2 q=p-center;
-        out=paint(float3(.91,.69,1.),strength*.54*influence(q,float2(0),float2(19.,23.)));
+        float halo=.43+.13*sin(u.clock.x*5.);
+        out=paint(float3(.83,.68,1.),strength*halo*influence(q,float2(0),float2(19.,23.)));
         for(int i=0;i<3;i++){
             float2 z=q-float2(i==1?-11.:9.,-15.+i*11.+4.*sin(u.clock.x*3.+float(i)))-float2(0.,6.*strength);
             out=over(out,paint(light,star(z/6.)*strength));

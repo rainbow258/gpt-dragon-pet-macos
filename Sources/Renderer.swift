@@ -17,8 +17,18 @@ final class Renderer {
     private var layerIndex=0
     private lazy var paintContext=CGContext(data:nil,width:432,height:372,bitsPerComponent:8,bytesPerRow:432*4,
         space:CGColorSpace(name:CGColorSpace.sRGB)!,bitmapInfo:CGImageAlphaInfo.premultipliedLast.rawValue)!
-    private var visibleHabit=V.zero
+    private var visibleHabit=V.zero,visibleProp=V.zero
     private var seated=false
+    private(set) var edgeShift:Float=0
+    private var edgeAngle:Float=0
+    // Undo the exact root transform used for the peek before hit testing.
+    func spritePoint(_ p:CGPoint)->CGPoint {
+        guard abs(edgeShift)>0.001 else {return p}
+        let dx=Float(p.x)-96-edgeShift,dy=Float(p.y)-87
+        let c=cos(edgeAngle),s=sin(edgeAngle)
+        let x:Float=96+dx*c+dy*s, y:Float=87-dx*s+dy*c
+        return CGPoint(x:CGFloat(x),y:CGFloat(y))
+    }
     var masks=[[UInt8]]()
     init() throws {
         guard let device=MTLCreateSystemDefaultDevice(),let q=device.makeCommandQueue() else { throw Fault("无法启动 Metal") }
@@ -126,7 +136,7 @@ final class Renderer {
         guard x>=5,y>=5,x<187,y<203 else {return false}
         // The sleeves and swinging shoes sometimes extend past the idle
         // silhouette. Read the CPU overlay, never a GPU framebuffer.
-        if pose == .idle && visibleHabit.y>0.6 && (25..<167).contains(x) && y>84 {
+        if pose == .idle && visibleHabit.y>=0.5 && (25..<167).contains(x) && y>84 {
             let alpha=paintContext.data!.assumingMemoryBound(to:UInt8.self)
             if alpha[3*(y-84)*paintContext.bytesPerRow+(x-24)*12+3]>65 {return true}
             if seated && y>154 {return false}
@@ -136,9 +146,17 @@ final class Renderer {
         return false
     }
     private func accessories(_ u:Params,_ buf:MTLCommandBuffer)->MTLTexture {
-        visibleHabit=u.habit
-        seated=u.habit.x==4 && u.prop.w>0.5
-        guard u.habit.y>0 else {return layers[0].0}
+        // During a long nap the page and wrists stay exactly still.
+        // Reuse their texture while the Metal rig continues breathing.
+        let reuse=u.habit.x==2 && u.habit==visibleHabit && u.prop==visibleProp
+        visibleHabit=u.habit;visibleProp=u.prop
+        edgeShift=u.natural.x;edgeAngle=u.physics.w
+        seated=u.habit.x==4 && u.prop.w>=0.5
+        guard u.habit.y>=0.5 else {return layers[0].0}
+        if reuse {
+            layers[layerIndex].1=buf
+            return layers[layerIndex].0
+        }
         layerIndex=(layerIndex+1)%layers.count
         let (texture,previous)=layers[layerIndex]
         previous?.waitUntilCompleted()

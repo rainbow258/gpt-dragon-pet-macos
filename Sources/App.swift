@@ -42,7 +42,7 @@ final class PetSurface:MTKView {
         guard let owner=owner,pressed else{return}
         pressed=false;owner.motion.holding=false;owner.motion.drag=0
         owner.wake()
-        if moved { owner.constrain();return }
+        if moved {owner.finishDrop();return}
         if petting {return}
         let loc=owner.local(NSEvent.mouseLocation)
         owner.motion.tap(loc,count:event.clickCount,held:CACurrentMediaTime()-downAt>0.44)
@@ -64,8 +64,10 @@ final class Companion:NSObject,NSApplicationDelegate, MTKViewDelegate, NSMenuDel
     var view:PetSurface!
     private var frames=0, lastTime:TimeInterval=0
     private var lastMouse=NSEvent.mouseLocation, lastMove=CACurrentMediaTime()
-    private var lastPet:TimeInterval=0, rub:CGFloat=0
-    private var lastTouch:TimeInterval=0
+    private var pointer=PointerMotion()
+    private var edgeActions=true
+    private var nextClock:TimeInterval=0
+    private var morningKey=0
     private var currentScale:CGFloat=1.12
     private var locked=false
     private var hidden=false
@@ -79,7 +81,11 @@ final class Companion:NSObject,NSApplicationDelegate, MTKViewDelegate, NSMenuDel
     func applicationDidFinishLaunching(_ note: Notification){
         do { renderer=try Renderer() }
         catch {let alert=NSAlert();alert.messageText="桌宠无法启动";alert.informativeText=String(describing:error);alert.runModal();NSApp.terminate(nil);return}
-        prefs.register(defaults:["scale":1.12,"track":true,"doze":true,"auto":true,"idleGestures":true])
+        prefs.register(defaults:["scale":1.12,"track":true,"doze":true,"auto":true,"idleGestures":true,"edgeActions":true])
+        edgeActions=prefs.bool(forKey:"edgeActions")
+        if !probe {
+            NSWorkspace.shared.notificationCenter.addObserver(self,selector:#selector(wokeUp),name:NSWorkspace.didWakeNotification,object:nil)
+        }
         motion.idleGestures=prefs.bool(forKey:"idleGestures")
         motion.tracking=prefs.bool(forKey:"track");motion.doze=prefs.bool(forKey:"doze")
         motion.mode=Mood(rawValue:prefs.integer(forKey:"mode")) ?? .auto
@@ -141,9 +147,38 @@ final class Companion:NSObject,NSApplicationDelegate, MTKViewDelegate, NSMenuDel
         panel.setFrameOrigin(NSPoint(x:max(r.minX,min(f.minX,r.maxX-f.width)),y:max(r.minY,min(f.minY,r.maxY-f.height))))
         savePosition()
     }
+    @objc private func wokeUp(_ note:Notification) {
+        nextClock=0;wake()
+    }
+    private func refreshClock(_ now:TimeInterval) {
+        guard now>=nextClock else {return}
+        nextClock=now+30
+        let date=Date(), calendar=Calendar.current
+        motion.day.light=Daylight(hour:calendar.component(.hour,from:date))
+        morningKey=Int(calendar.startOfDay(for:date).timeIntervalSince1970)
+        motion.day.morningPending = !probe && motion.day.light == .morning &&
+            prefs.integer(forKey:"lastMorning") != morningKey
+    }
+    func finishDrop() {
+        let frame=panel.frame
+        let screen=panel.screen?.visibleFrame
+        constrain()
+        guard edgeActions,let r=screen else {return}
+        let drop=Landing.at(frame,in:r)
+        var pos=panel.frame.origin
+        switch drop {
+        case .left:pos.x=r.minX
+        case .right:pos.x=r.maxX-panel.frame.width
+        case .bottom:pos.y=r.minY
+        case .plain:return
+        }
+        panel.setFrameOrigin(pos);savePosition()
+        motion.landingSpot=drop
+    }
     func local(_ mouse:NSPoint)->CGPoint {
         let f=panel.frame
-        return CGPoint(x:(mouse.x-f.minX)*192/f.width,y:(f.maxY-mouse.y)*208/f.height)
+        let viewport=CGPoint(x:(mouse.x-f.minX)*192/f.width,y:(f.maxY-mouse.y)*208/f.height)
+        return renderer.spritePoint(viewport)
     }
     func wake(){ lastMove=CACurrentMediaTime(); motion.idleSeconds=0 }
     func show(){hidden=false;panel.orderFrontRegardless();view.isPaused=false; wake()}
@@ -173,14 +208,15 @@ final class Companion:NSObject,NSApplicationDelegate, MTKViewDelegate, NSMenuDel
         let pt=local(mouse)
         self.view.updatePress(now)
         let movement=hypot(mouse.x-lastMouse.x,mouse.y-lastMouse.y)
-        if movement>0.01 {
-            lastMove=now
-            if !locked && !self.view.pressed && pt.y>34 && pt.y<77 && pt.x>57 && pt.x<136 {
-                if now-lastTouch>0.35 {rub=0}
-                rub+=min(movement,20);lastTouch=now
-                if rub>75 && now-lastPet>2.0 {motion.play(.nuzzle,side:pt.x<96 ? -1:1);lastPet=now;rub=0}
-            }
-            lastMouse=mouse
+        refreshClock(now)
+        if movement>0.01 {lastMove=now;lastMouse=mouse}
+        let watch = !locked && !self.view.pressed && abs(renderer.edgeShift)<1
+        let gesture=pointer.sample(.init(Float(pt.x),Float(pt.y)),dt:Float(dt),
+            tracking:watch && motion.tracking && motion.canFollowPointer,
+            petting:watch && (motion.canFollowPointer || motion.idleMotion.current == .nuzzle))
+        motion.affection=pointer.affection
+        if let g=gesture,motion.canFollowPointer,now-lastMove<3 {
+            motion.play(g,side:pt.x<96 ? -1:1)
         }
         if !self.view.pressed {
             let ignore=locked || !renderer.hit(pt,motion.pose)
@@ -189,8 +225,14 @@ final class Companion:NSObject,NSApplicationDelegate, MTKViewDelegate, NSMenuDel
         motion.idleSeconds=now-lastMove
         let rest=1-smooth(Float(now-lastMove-3.7)/2.7)
         motion.pointerSide=pt.x<96 ? -1:1
-        motion.gaze=SIMD2<Float>(tanh(Float(pt.x-96)/154),tanh(Float(pt.y-87)/156))*rest
+        let radius=hypot(pt.x-96,pt.y-87)
+        let sensitivity=155-92*(1-smooth(Float(radius-53)/125))
+        motion.gaze=SIMD2<Float>(tanh(Float(pt.x-96)/sensitivity),tanh(Float(pt.y-87)/sensitivity))*rest
         let params=motion.frame(Float(dt))
+        if motion.idleMotion.current == .morning && !probe && !motion.idleMotion.explicit &&
+            prefs.integer(forKey:"lastMorning") != morningKey {
+            prefs.set(morningKey,forKey:"lastMorning")
+        }
         renderer.draw(params,target.texture,target)
         frames+=1
         if probe {
@@ -221,6 +263,7 @@ final class Companion:NSObject,NSApplicationDelegate, MTKViewDelegate, NSMenuDel
         m.addItem(.separator())
         add("视线跟随鼠标",4,motion.tracking)
         add("待机小动作",7,motion.idleGestures)
+        add("拖到边缘探头或坐下",8,edgeActions)
         add("鼠标静止三分钟后小憩",5,motion.doze)
         add("省电模式 · 30 帧",6,lowPower)
         let sizes=NSMenuItem(title:"桌宠大小",action:nil,keyEquivalent:"")
@@ -234,12 +277,13 @@ final class Companion:NSObject,NSApplicationDelegate, MTKViewDelegate, NSMenuDel
         add("打个招呼",31);add("庆祝一下",32)
         let habits=NSMenuItem(title:"动作预览",action:nil,keyEquivalent:"")
         let previews=NSMenu()
-        for (tag,name) in [(40,"开电脑、思考与收工"),(41,"入睡与醒来")] {
+        for (tag,name) in [(40,"开电脑、思考与收工"),(41,"入睡与醒来"),(42,"工作间隙舒展翅膀")] {
             let entry=NSMenuItem(title:name,action:#selector(command(_:)),keyEquivalent:"")
             entry.tag=tag;entry.target=self;previews.addItem(entry)
         }
         for g in IdleMotion.Gesture.allCases where g != .bedtime && g != .waking {
-            if g == .glance || g == .tea || g == .horn {previews.addItem(.separator())}
+            if g == .edge {continue} // Only peek against a real screen edge.
+            if g == .morning || g == .glance || g == .tea || g == .horn {previews.addItem(.separator())}
             let entry=NSMenuItem(title:g.title,action:#selector(command(_:)),keyEquivalent:"")
             entry.tag=100+g.rawValue;entry.target=self;previews.addItem(entry)
         }
@@ -262,6 +306,7 @@ final class Companion:NSObject,NSApplicationDelegate, MTKViewDelegate, NSMenuDel
         case 5:motion.doze.toggle();prefs.set(motion.doze,forKey:"doze")
         case 6:lowPower.toggle();prefs.set(lowPower,forKey:"eco");view.preferredFramesPerSecond=lowPower ? 30 : 60
         case 7:motion.idleGestures.toggle();prefs.set(motion.idleGestures,forKey:"idleGestures")
+        case 8:edgeActions.toggle();prefs.set(edgeActions,forKey:"edgeActions")
         case 10...13:
             generation+=1;motion.busy=false;motion.cancel()
             motion.mode=Mood(rawValue:sender.tag-10)!;prefs.set(motion.mode.rawValue,forKey:"mode")
@@ -275,7 +320,7 @@ final class Companion:NSObject,NSApplicationDelegate, MTKViewDelegate, NSMenuDel
         case 31:show();motion.react(.wink)
         case 32:show();motion.react(.clap)
         case 33:NSWorkspace.shared.open(root.appendingPathComponent("使用说明.txt"))
-        case 40,41:show();motion.demonstrate(sender.tag==40 ? .work:.sleep)
+        case 40,41,42:show();motion.demonstrate(sender.tag==40 ? .work:(sender.tag==41 ? .sleep:.recess))
         case 99:NSApp.terminate(nil)
         case 100...199:
             if let gesture=IdleMotion.Gesture(rawValue:sender.tag-100) {

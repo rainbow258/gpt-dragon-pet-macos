@@ -218,10 +218,9 @@ struct LeisureArt {
         }
     }
     func seated() {
-        let settle=F(u.prop.w)
-        guard settle>0 else{return}
+        guard u.prop.w>=0.5 else{return}
         c.saveGState()
-        c.setAlpha(settle);c.beginTransparencyLayer(auxiliaryInfo:nil)
+        c.beginTransparencyLayer(auxiliaryInfo:nil)
         c.translateBy(x:4,y:-1+3*(1-lift))
         // Use the complete seated skirt and tail below the hinge line.
         stamp(costume.lap,[32,149,59,145,82,140,96,137,108,139,132,146,155,149,

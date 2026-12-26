@@ -36,13 +36,13 @@ extension Animation {
 
 // Timelines use bounded pose-local seconds, independent of the global clock.
 struct Routine {
-    enum Stage {case rest, sitting, typing, reading, closing, bedtime, asleep, waking}
+    enum Stage {case rest, sitting, typing, reading, recess, closing, bedtime, asleep, waking}
     private(set) var stage=Stage.rest
     private(set) var time:Float=0
     private var celebrate=false
     private var nextRead:Float=11.8
     var waitingForClap:Bool { stage == .closing && celebrate }
-    var paused:Bool {stage == .reading || stage == .closing || stage == .sitting}
+    var paused:Bool {stage == .reading || stage == .recess || stage == .closing || stage == .sitting}
     mutating func start(_ target:Stage) {
         stage=target;time=0
         if target != .closing {celebrate=false}
@@ -58,13 +58,14 @@ struct Routine {
             switch stage {
             case .sitting:if time>=1.10 {start(.typing)}
             case .reading:if time>=1.64 {start(.typing);nextRead=Float.random(in:9...19)}
+            case .recess:if time>=3.6 {start(.typing)}
             case .typing:if time>=nextRead {start(.reading)}
             case .closing:start(.sitting)
             default:start(.sitting)
             }
             return stage == .sitting && time<0.26 ? .idle:.work
         }
-        if stage == .typing || stage == .reading || (stage == .sitting && time>=0.26) {start(.closing)}
+        if stage == .typing || stage == .reading || stage == .recess || (stage == .sitting && time>=0.26) {start(.closing)}
         if stage == .closing {
             if time<0.89 {return .work}
             if time<1.15 {return .idle}
@@ -97,6 +98,13 @@ struct Routine {
             desk.x=ramp(0.33,0.83);desk.y=ramp(0.71,0.95)*(1-ramp(0.95,1.15))
             desk.w=ramp(0.80,1.0)*(1-ramp(1.0,1.15))
             desk.z=up
+        case .recess:
+            let lift=ramp(0.18,1.21)*(1-ramp(2.08,3.47))
+            s.wings = -1.52*lift+0.21*lift*sin(6*t)
+            s.lift=2.13*lift;s.pitch = -0.88*lift;s.tilt=0.082*lift
+            s.blink=ramp(0.63,0.88)*(1-ramp(1.85,2.21))
+            s.tail=0.55*lift;desk.z=0.71*lift
+            // Let the working sprite keep both hands on the keyboard.
         case .reading:
             let h=ramp(0,0.41)*(1-ramp(1.08,1.64))
             s.look = -0.92*h;s.pitch=0.52*h;s.tilt = -0.119*h;s.lift=1.7*h
